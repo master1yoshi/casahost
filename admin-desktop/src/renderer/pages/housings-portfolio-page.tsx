@@ -1,4 +1,5 @@
 import {
+  Activity,
   Archive,
   BatteryCharging,
   Building2,
@@ -10,15 +11,21 @@ import {
   ExternalLink,
   Eye,
   Filter,
+  Flame,
   Gauge,
+  Lock,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   Settings,
+  ShieldAlert,
   Siren,
   Snowflake,
+  Thermometer,
   Trash2,
   TrendingDown,
+  Unlock,
   Wifi,
   X,
   Zap,
@@ -68,6 +75,596 @@ const statusLabels: Readonly<Record<PortfolioPropertyStatus, string>> = {
   IN_SETUP: 'In Setup',
   PENDING: 'Pending',
 };
+
+type KitchenPriority = 'NORMAL' | 'HIGH_TEMP' | 'WATER_ALERT' | 'GAS_DANGER';
+type DoorStateValue = 'ONLINE' | 'OPEN' | 'CLOSED' | 'LOCKOUT_ALARM' | 'LOCKOUT_CLEARED' | 'UNKNOWN';
+
+interface MaquetteLiveState {
+  readonly door: {
+    readonly clientId: string;
+    readonly status: DoorStateValue;
+    readonly lockoutAlarm: boolean;
+    readonly pirMotion: boolean;
+    readonly lastSource: string;
+    readonly updatedAt: string;
+  };
+  readonly kitchen: {
+    readonly clientId: string;
+    readonly temperature: number;
+    readonly humidity: number;
+    readonly gasRaw: number;
+    readonly gasAlert: boolean;
+    readonly gasReady: boolean;
+    readonly waterAlert: boolean;
+    readonly waterRaw: number;
+    readonly presence: boolean;
+    readonly priority: KitchenPriority;
+    readonly updatedAt: string;
+  };
+}
+
+const DEFAULT_MAQUETTE_STATE: MaquetteLiveState = {
+  door: {
+    clientId: 'CSHOST-DOOR-01',
+    status: 'CLOSED',
+    lockoutAlarm: false,
+    pirMotion: false,
+    lastSource: 'KEYPAD / QR',
+    updatedAt: 'Ready',
+  },
+  kitchen: {
+    clientId: 'CSHOST-KITCHEN-02',
+    temperature: 23.4,
+    humidity: 51,
+    gasRaw: 3850,
+    gasAlert: false,
+    gasReady: true,
+    waterAlert: false,
+    waterRaw: 4010,
+    presence: true,
+    priority: 'NORMAL',
+    updatedAt: 'Ready',
+  },
+};
+
+const PRIORITY_STYLES: Readonly<
+  Record<KitchenPriority, { readonly label: string; readonly bg: string; readonly border: string; readonly color: string; readonly led: string }>
+> = {
+  GAS_DANGER: {
+    label: 'GAS DANGER (Priority 1)',
+    bg: '#FEF2F2',
+    border: '#EF4444',
+    color: '#B91C1C',
+    led: 'Red LED Active',
+  },
+  WATER_ALERT: {
+    label: 'WATER LEAK ALERT (Priority 2)',
+    bg: '#FFF7ED',
+    border: '#F97316',
+    color: '#C2410C',
+    led: 'Orange LED Active',
+  },
+  HIGH_TEMP: {
+    label: 'HIGH TEMPERATURE >= 29°C (Priority 3)',
+    bg: '#EFF6FF',
+    border: '#3B82F6',
+    color: '#1D4ED8',
+    led: 'Blue LED Active',
+  },
+  NORMAL: {
+    label: 'SYSTEM NORMAL (Priority 4)',
+    bg: '#F0FDF4',
+    border: '#22C55E',
+    color: '#15803D',
+    led: 'Green LED Active',
+  },
+};
+
+function Esp32MaquetteLivePanel({
+  propertyName,
+  announce,
+}: {
+  readonly propertyName: string;
+  readonly announce: (message: string) => void;
+}) {
+  const [mode, setMode] = useState<'MOCK' | 'LIVE'>('MOCK');
+  const [bridgeUrl, setBridgeUrl] = useState('http://192.168.137.209:8090');
+  const [bridgeConnected, setBridgeConnected] = useState(false);
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [state, setState] = useState<MaquetteLiveState>(DEFAULT_MAQUETTE_STATE);
+  const autoCloseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (autoCloseTimerRef.current !== null) {
+        window.clearTimeout(autoCloseTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'LIVE') {
+      setBridgeConnected(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    const pollBridge = async () => {
+      try {
+        const response = await fetch(`${bridgeUrl.replace(/\/$/, '')}/api/maquette/state`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        });
+        if (!response.ok) {
+          if (!cancelled) setBridgeConnected(false);
+          return;
+        }
+        const payload = (await response.json()) as Partial<MaquetteLiveState>;
+        if (!cancelled && payload.door && payload.kitchen) {
+          setBridgeConnected(true);
+          setState({
+            door: { ...DEFAULT_MAQUETTE_STATE.door, ...payload.door },
+            kitchen: { ...DEFAULT_MAQUETTE_STATE.kitchen, ...payload.kitchen },
+          });
+        }
+      } catch {
+        if (!cancelled) setBridgeConnected(false);
+      }
+    };
+
+    void pollBridge();
+    const intervalId = window.setInterval(() => {
+      void pollBridge();
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [bridgeUrl, mode]);
+
+  const handleRemoteUnlock = async () => {
+    if (state.door.lockoutAlarm) {
+      announce('Door is locked out (3 failed attempts). Clear alarm on keypad with 0000 first.');
+      return;
+    }
+    setUnlockBusy(true);
+    try {
+      if (mode === 'LIVE') {
+        const res = await fetch(`${bridgeUrl.replace(/\/$/, '')}/api/maquette/door/unlock`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: 'REMOTE_OPEN', property: propertyName }),
+        });
+        if (!res.ok) {
+          throw new Error(`Bridge returned HTTP ${res.status}`);
+        }
+        announce('REMOTE_OPEN sent to CSHOST-DOOR-01 (GPIO 2 Servo rotating to 90°).');
+      } else {
+        setState((prev) => ({
+          ...prev,
+          door: {
+            ...prev.door,
+            status: 'OPEN',
+            lastSource: 'ADMIN REMOTE',
+            updatedAt: new Date().toLocaleTimeString(),
+          },
+        }));
+        announce('Mock CSHOST-DOOR-01 unlocked for 5 seconds (auto-closing to 0°).');
+        if (autoCloseTimerRef.current !== null) {
+          window.clearTimeout(autoCloseTimerRef.current);
+        }
+        autoCloseTimerRef.current = window.setTimeout(() => {
+          setState((prev) => ({
+            ...prev,
+            door: {
+              ...prev.door,
+              status: 'CLOSED',
+              updatedAt: new Date().toLocaleTimeString(),
+            },
+          }));
+        }, 5000);
+      }
+    } catch (err: unknown) {
+      announce(err instanceof Error ? `Bridge error: ${err.message}` : 'Unable to reach Pi Bridge.');
+    } finally {
+      setUnlockBusy(false);
+    }
+  };
+
+  const simulateKitchenPreset = (preset: KitchenPriority) => {
+    const now = new Date().toLocaleTimeString();
+    setState((prev) => {
+      if (preset === 'GAS_DANGER') {
+        return {
+          ...prev,
+          kitchen: { ...prev.kitchen, gasRaw: 620, gasAlert: true, waterAlert: false, temperature: 24.1, priority: 'GAS_DANGER', updatedAt: now },
+        };
+      }
+      if (preset === 'WATER_ALERT') {
+        return {
+          ...prev,
+          kitchen: { ...prev.kitchen, gasRaw: 3890, gasAlert: false, waterAlert: true, waterRaw: 420, temperature: 23.8, priority: 'WATER_ALERT', updatedAt: now },
+        };
+      }
+      if (preset === 'HIGH_TEMP') {
+        return {
+          ...prev,
+          kitchen: { ...prev.kitchen, gasRaw: 3920, gasAlert: false, waterAlert: false, temperature: 31.6, priority: 'HIGH_TEMP', updatedAt: now },
+        };
+      }
+      return {
+        ...prev,
+        kitchen: { ...DEFAULT_MAQUETTE_STATE.kitchen, updatedAt: now },
+      };
+    });
+    announce(`Kitchen node preset switched to ${preset}.`);
+  };
+
+  const toggleMockLockout = () => {
+    const now = new Date().toLocaleTimeString();
+    setState((prev) => {
+      const nextLockout = !prev.door.lockoutAlarm;
+      return {
+        ...prev,
+        door: {
+          ...prev.door,
+          lockoutAlarm: nextLockout,
+          status: nextLockout ? 'LOCKOUT_ALARM' : 'CLOSED',
+          updatedAt: now,
+        },
+      };
+    });
+  };
+
+  const priorityStyle = PRIORITY_STYLES[state.kitchen.priority];
+
+  return (
+    <section
+      aria-label={`ESP32-S3 Live Maquette Control for ${propertyName}`}
+      style={{
+        background: '#ffffff',
+        border: '1px solid #e6e8ec',
+        borderRadius: 12,
+        padding: 16,
+        marginTop: 14,
+        boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          borderBottom: '1px solid #f1f2f4',
+          paddingBottom: 12,
+          marginBottom: 14,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Radio size={18} color="#ea580c" />
+          <div>
+            <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: '#0f172a' }}>
+              ESP32-S3 Maquette Hardware Control — {propertyName}
+            </h3>
+            <p style={{ margin: 0, fontSize: 11, color: '#64748b' }}>
+              Real-time link to Entrance (CSHOST-DOOR-01) &amp; Kitchen Safety (CSHOST-KITCHEN-02)
+            </p>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <div
+            role="group"
+            aria-label="Maquette connection mode"
+            style={{
+              display: 'inline-flex',
+              background: '#f1f5f9',
+              borderRadius: 8,
+              padding: 3,
+              gap: 3,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setMode('MOCK')}
+              style={{
+                border: 'none',
+                borderRadius: 6,
+                padding: '5px 10px',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: mode === 'MOCK' ? '#0f172a' : 'transparent',
+                color: mode === 'MOCK' ? '#ffffff' : '#475569',
+              }}
+            >
+              Mock Simulation
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('LIVE')}
+              style={{
+                border: 'none',
+                borderRadius: 6,
+                padding: '5px 10px',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: mode === 'LIVE' ? '#ea580c' : 'transparent',
+                color: mode === 'LIVE' ? '#ffffff' : '#475569',
+              }}
+            >
+              Live IRL Maquette
+            </button>
+          </div>
+
+          {mode === 'LIVE' && (
+            <>
+              <input
+                aria-label="Raspberry Pi Bridge URL"
+                value={bridgeUrl}
+                onChange={(e) => setBridgeUrl(e.target.value)}
+                style={{
+                  fontSize: 11,
+                  padding: '5px 8px',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: 6,
+                  width: 190,
+                  color: '#0f172a',
+                }}
+              />
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '4px 8px',
+                  borderRadius: 999,
+                  background: bridgeConnected ? '#dcfce7' : '#fef3c7',
+                  color: bridgeConnected ? '#15803d' : '#b45309',
+                }}
+              >
+                {bridgeConnected ? 'Pi Bridge Online' : 'Waiting for Pi Bridge'}
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+          gap: 14,
+        }}
+      >
+        {/* ENTRANCE NODE: CSHOST-DOOR-01 */}
+        <article
+          style={{
+            border: state.door.lockoutAlarm ? '1.5px solid #ef4444' : '1px solid #e2e8f0',
+            background: state.door.lockoutAlarm ? '#fef2f2' : '#f8fafc',
+            borderRadius: 10,
+            padding: 14,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {state.door.status === 'OPEN' ? (
+                <Unlock size={18} color="#16a34a" />
+              ) : (
+                <Lock size={18} color={state.door.lockoutAlarm ? '#dc2626' : '#0f172a'} />
+              )}
+              <div>
+                <strong style={{ fontSize: 13, color: '#0f172a', display: 'block' }}>
+                  Entrance Access Control
+                </strong>
+                <small style={{ fontSize: 11, color: '#64748b' }}>
+                  {state.door.clientId} · Servo GPIO 2 · Keypad 4×4 · GM65 QR
+                </small>
+              </div>
+            </div>
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                padding: '3px 9px',
+                borderRadius: 999,
+                background: state.door.lockoutAlarm
+                  ? '#fee2e2'
+                  : state.door.status === 'OPEN'
+                    ? '#dcfce7'
+                    : '#e2e8f0',
+                color: state.door.lockoutAlarm
+                  ? '#b91c1c'
+                  : state.door.status === 'OPEN'
+                    ? '#15803d'
+                    : '#334155',
+              }}
+            >
+              {state.door.status}
+            </span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12 }}>
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 10px' }}>
+              <small style={{ color: '#64748b', display: 'block', fontSize: 10 }}>PIR Motion (GPIO 1)</small>
+              <strong style={{ color: state.door.pirMotion ? '#ea580c' : '#0f172a' }}>
+                {state.door.pirMotion ? 'Motion Detected' : 'Area Clear'}
+              </strong>
+            </div>
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 10px' }}>
+              <small style={{ color: '#64748b', display: 'block', fontSize: 10 }}>Security Alarm</small>
+              <strong style={{ color: state.door.lockoutAlarm ? '#dc2626' : '#15803d' }}>
+                {state.door.lockoutAlarm ? 'LOCKOUT (3/3 Fails)' : 'Armed & Secure'}
+              </strong>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 'auto' }}>
+            <button
+              type="button"
+              disabled={unlockBusy || state.door.lockoutAlarm}
+              onClick={() => {
+                void handleRemoteUnlock();
+              }}
+              style={{
+                flex: 1,
+                background: state.door.lockoutAlarm ? '#94a3b8' : '#ea580c',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: 7,
+                padding: '8px 12px',
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: state.door.lockoutAlarm ? 'not-allowed' : 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+              }}
+            >
+              <Unlock size={14} />
+              {unlockBusy ? 'Sending REMOTE_OPEN…' : 'Remote Unlock Door'}
+            </button>
+            {mode === 'MOCK' && (
+              <button
+                type="button"
+                onClick={toggleMockLockout}
+                style={{
+                  background: '#ffffff',
+                  color: '#334155',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: 7,
+                  padding: '8px 10px',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {state.door.lockoutAlarm ? 'Clear Lockout' : 'Test Lockout'}
+              </button>
+            )}
+          </div>
+        </article>
+
+        {/* KITCHEN NODE: CSHOST-KITCHEN-02 */}
+        <article
+          style={{
+            border: `1.5px solid ${priorityStyle.border}`,
+            background: priorityStyle.bg,
+            borderRadius: 10,
+            padding: 14,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <ShieldAlert size={18} color={priorityStyle.color} />
+              <div>
+                <strong style={{ fontSize: 13, color: '#0f172a', display: 'block' }}>
+                  Kitchen Environmental &amp; Safety
+                </strong>
+                <small style={{ fontSize: 11, color: '#64748b' }}>
+                  {state.kitchen.clientId} · DHT22 · MQ-2 Gas · MH-RD Water · PIR
+                </small>
+              </div>
+            </div>
+            <span
+              style={{
+                fontSize: 10,
+                fontWeight: 700,
+                padding: '3px 8px',
+                borderRadius: 999,
+                background: '#ffffff',
+                border: `1px solid ${priorityStyle.border}`,
+                color: priorityStyle.color,
+              }}
+            >
+              {priorityStyle.led}
+            </span>
+          </div>
+
+          <div style={{ fontSize: 11, fontWeight: 700, color: priorityStyle.color }}>
+            {priorityStyle.label}
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, fontSize: 11 }}>
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '7px 8px' }}>
+              <small style={{ color: '#64748b', display: 'flex', alignItems: 'center', gap: 3, fontSize: 10 }}>
+                <Flame size={11} color={state.kitchen.gasAlert ? '#dc2626' : '#64748b'} /> MQ-2 Gas
+              </small>
+              <strong style={{ color: state.kitchen.gasAlert ? '#dc2626' : '#0f172a' }}>
+                {state.kitchen.gasRaw}/4095
+              </strong>
+            </div>
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '7px 8px' }}>
+              <small style={{ color: '#64748b', display: 'flex', alignItems: 'center', gap: 3, fontSize: 10 }}>
+                <Droplets size={11} color={state.kitchen.waterAlert ? '#ea580c' : '#64748b'} /> Water
+              </small>
+              <strong style={{ color: state.kitchen.waterAlert ? '#c2410c' : '#15803d' }}>
+                {state.kitchen.waterAlert ? 'LEAK!' : 'Dry OK'}
+              </strong>
+            </div>
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '7px 8px' }}>
+              <small style={{ color: '#64748b', display: 'flex', alignItems: 'center', gap: 3, fontSize: 10 }}>
+                <Thermometer size={11} /> DHT22
+              </small>
+              <strong style={{ color: state.kitchen.temperature >= 29 ? '#1d4ed8' : '#0f172a' }}>
+                {state.kitchen.temperature.toFixed(1)}°C / {Math.round(state.kitchen.humidity)}%
+              </strong>
+            </div>
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '7px 8px' }}>
+              <small style={{ color: '#64748b', display: 'flex', alignItems: 'center', gap: 3, fontSize: 10 }}>
+                <Activity size={11} /> PIR
+              </small>
+              <strong style={{ color: '#0f172a' }}>{state.kitchen.presence ? 'Occupied' : 'Empty'}</strong>
+            </div>
+          </div>
+
+          {mode === 'MOCK' && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 'auto' }}>
+              <button
+                type="button"
+                onClick={() => simulateKitchenPreset('GAS_DANGER')}
+                style={{ fontSize: 10, fontWeight: 700, padding: '4px 8px', borderRadius: 6, border: '1px solid #fca5a5', background: '#ffffff', color: '#b91c1c', cursor: 'pointer' }}
+              >
+                Sim Gas (&le;1500)
+              </button>
+              <button
+                type="button"
+                onClick={() => simulateKitchenPreset('WATER_ALERT')}
+                style={{ fontSize: 10, fontWeight: 700, padding: '4px 8px', borderRadius: 6, border: '1px solid #fdba74', background: '#ffffff', color: '#c2410c', cursor: 'pointer' }}
+              >
+                Sim Water Leak
+              </button>
+              <button
+                type="button"
+                onClick={() => simulateKitchenPreset('HIGH_TEMP')}
+                style={{ fontSize: 10, fontWeight: 700, padding: '4px 8px', borderRadius: 6, border: '1px solid #93c5fd', background: '#ffffff', color: '#1d4ed8', cursor: 'pointer' }}
+              >
+                Sim &ge;29°C
+              </button>
+              <button
+                type="button"
+                onClick={() => simulateKitchenPreset('NORMAL')}
+                style={{ fontSize: 10, fontWeight: 700, padding: '4px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#ffffff', color: '#334155', cursor: 'pointer' }}
+              >
+                Reset Normal
+              </button>
+            </div>
+          )}
+        </article>
+      </div>
+    </section>
+  );
+}
 
 function VillaCrop({ position, className = '' }: { readonly position: PortfolioImagePosition; readonly className?: string }) {
   return <span aria-hidden="true" className={`portfolio-villa-crop ${className}`} style={{ backgroundImage: `url(${villaStrip})`, backgroundPosition: `${position * 25}% center` }} />;
@@ -140,8 +737,8 @@ function TemperatureChart({ property }: { readonly property: PortfolioFeaturedPr
     xAxis: { type: 'category', boundaryGap: false, data: temperature.categories, axisTick: { show: false }, axisLine: { lineStyle: { color: '#eceef0' } }, axisLabel: { fontSize: 8, color: '#6f7580' } },
     yAxis: { type: 'value', min: 16, max: 32, interval: 4, axisLabel: { fontSize: 8, color: '#7f858e', formatter: '{value}°' }, splitLine: { lineStyle: { color: '#f1f2f4' } } },
     series: [
-      { name: 'Living Room', type: 'line', smooth: .38, symbol: 'none', data: temperature.livingRoom, lineStyle: { width: 1.8 } },
-      { name: 'Bedrooms', type: 'line', smooth: .38, symbol: 'none', data: temperature.bedrooms, lineStyle: { width: 1.4 } },
+      { name: 'Living Room', type: 'line', smooth: 0.38, symbol: 'none', data: temperature.livingRoom, lineStyle: { width: 1.8 } },
+      { name: 'Bedrooms', type: 'line', smooth: 0.38, symbol: 'none', data: temperature.bedrooms, lineStyle: { width: 1.4 } },
     ],
   };
   const summary = temperature.categories.map((day, index) => `${day}: Living Room ${temperature.livingRoom[index]}°C, Bedrooms ${temperature.bedrooms[index]}°C`).join('; ');
@@ -322,7 +919,7 @@ function ArchivePropertyModal({
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
       <div style={{ background: '#fff', borderRadius: 12, padding: 24, width: 440, maxWidth: '90vw', boxShadow: '0 10px 25px rgba(0,0,0,0.2)' }}>
-        <h2 style={{ fontSize: 18, fontWeight: 700, margin: '0 0 12px 0', color: '#17191D' }}>Archive "{row.name}"?</h2>
+        <h2 style={{ fontSize: 18, fontWeight: 700, margin: '0 0 12px 0', color: '#17191D' }}>Archive &ldquo;{row.name}&rdquo;?</h2>
         <p style={{ fontSize: 13, color: '#717784', margin: '0 0 20px 0', lineHeight: 1.5 }}>
           The property will remain stored in the database but will be removed from active management views according to lifecycle rules.
         </p>
@@ -365,7 +962,7 @@ function DeletePropertyModal({
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
       <div style={{ background: '#fff', borderRadius: 12, padding: 24, width: 440, maxWidth: '90vw', boxShadow: '0 10px 25px rgba(0,0,0,0.2)' }}>
-        <h2 style={{ fontSize: 18, fontWeight: 700, margin: '0 0 12px 0', color: '#EF4444' }}>Delete "{row.name}"?</h2>
+        <h2 style={{ fontSize: 18, fontWeight: 700, margin: '0 0 12px 0', color: '#EF4444' }}>Delete &ldquo;{row.name}&rdquo;?</h2>
         <p style={{ fontSize: 13, color: '#717784', margin: '0 0 16px 0', lineHeight: 1.5 }}>
           This action permanently removes the property if permitted by backend domain policy. Properties with registered hardware controllers or devices cannot be deleted.
         </p>
@@ -448,7 +1045,7 @@ function HousingsPortfolioContent({ snapshot }: { readonly snapshot: HousingsPor
       await queryClient.invalidateQueries({ queryKey: ['rooms', id] });
       await queryClient.invalidateQueries({ queryKey: ['room-configurator', id] });
     }
-    announce(`Property archived successfully.`);
+    announce('Property archived successfully.');
   }, [announce, queryClient, services]);
 
   const handleDeleteConfirm = useCallback(async (id: string): Promise<string | void> => {
@@ -471,7 +1068,7 @@ function HousingsPortfolioContent({ snapshot }: { readonly snapshot: HousingsPor
       await queryClient.invalidateQueries({ queryKey: ['rooms', id] });
       await queryClient.invalidateQueries({ queryKey: ['room-configurator', id] });
     }
-    announce(`Property deleted successfully.`);
+    announce('Property deleted successfully.');
   }, [announce, queryClient, services]);
 
   const handleContinueSetup = useCallback(async (houseId: string) => {
@@ -520,14 +1117,6 @@ function HousingsPortfolioContent({ snapshot }: { readonly snapshot: HousingsPor
     document.addEventListener('keydown', escape, true);
     return () => document.removeEventListener('keydown', escape, true);
   }, [closeContext, contextOpen]);
-
-  useEffect(() => {
-    if (!filterOpen) return undefined;
-    filterCloseRef.current?.focus();
-    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); closeFilters(); } };
-    document.addEventListener('keydown', escape, true);
-    return () => document.removeEventListener('keydown', escape, true);
-  }, [closeFilters, filterOpen]);
 
   useEffect(() => {
     if (!filterOpen) return undefined;
@@ -633,8 +1222,16 @@ function HousingsPortfolioContent({ snapshot }: { readonly snapshot: HousingsPor
             <div><dt>System Health</dt><dd className={`portfolio-health portfolio-health--${property.systemHealth.toLowerCase()}`}><i />{property.systemHealth === 'HEALTHY' ? 'Healthy' : 'Setup'}</dd></div>
           </dl>
         </div>
-        <div className="property-console"><div className="telemetry-grid">{property.telemetry.map((item) => <TelemetryCard item={item} key={item.id} />)}</div><div className="property-charts"><article><div className="portfolio-chart-title"><h3>Energy Usage <small>(kWh)</small></h3><span><i className="legend-current" /> This Week <i className="legend-previous" /> Last Week</span></div><EnergyUsageChart property={property} /></article><article><div className="portfolio-chart-title"><h3>Indoor Temperature <small>(°C)</small></h3><span><i className="legend-current" /> Living Room <i className="legend-previous" /> Bedrooms</span></div><TemperatureChart property={property} /></article></div></div>
+        <div className="property-console">
+          <div className="telemetry-grid">{property.telemetry.map((item) => <TelemetryCard item={item} key={item.id} />)}</div>
+          <div className="property-charts">
+            <article><div className="portfolio-chart-title"><h3>Energy Usage <small>(kWh)</small></h3><span><i className="legend-current" /> This Week <i className="legend-previous" /> Last Week</span></div><EnergyUsageChart property={property} /></article>
+            <article><div className="portfolio-chart-title"><h3>Indoor Temperature <small>(°C)</small></h3><span><i className="legend-current" /> Living Room <i className="legend-previous" /> Bedrooms</span></div><TemperatureChart property={property} /></article>
+          </div>
+        </div>
       </section>
+
+      <Esp32MaquetteLivePanel propertyName={property.name} announce={announce} />
 
       <section className="portfolio-register" aria-label="Portfolio register"><div className="portfolio-toolbar"><div className="portfolio-tabs" role="tablist" aria-label="Portfolio status">{(['LIVE', 'IN_SETUP', 'PENDING'] as const).map((status) => <button key={status} type="button" role="tab" aria-selected={activeStatus === status} onClick={() => setActiveStatus(status)}>{statusLabels[status]} ({snapshot.statusCounts[status]})</button>)}</div><div className="portfolio-filters"><label><span className="sr-only">Filter by location</span><select value={location} onChange={(event) => setLocation(event.target.value)}><option value="ALL">All Locations</option>{snapshot.filters.locations.map((item) => <option key={item}>{item}</option>)}</select></label><label><span className="sr-only">Filter by owner</span><select value={owner} onChange={(event) => setOwner(event.target.value)}><option value="ALL">All Owners</option>{snapshot.filters.owners.map((item) => <option key={item}>{item}</option>)}</select></label><label><span className="sr-only">Filter by status</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'ALL' | PortfolioPropertyStatus)}><option value="ALL">All Status</option><option value="LIVE">Live</option><option value="IN_SETUP">In Setup</option><option value="PENDING">Pending</option></select></label><button type="button" className={alertsOnly ? 'filter-active' : ''} aria-pressed={alertsOnly} onClick={() => setAlertsOnly((current) => !current)}><Gauge size={11} /> More Filters</button><label className="portfolio-search"><Search size={12} /><span className="sr-only">Search villas</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search villas…" />{search && <button type="button" aria-label="Clear villa search" onClick={() => setSearch('')}><X size={10} /></button>}</label><button ref={filterToggleRef} className="portfolio-mobile-filter-trigger" type="button" aria-label={`Open portfolio filters${activeFilterCount ? `, ${activeFilterCount} active` : ''}`} aria-controls="portfolio-mobile-filters" aria-expanded={filterOpen} onClick={() => setFilterOpen(true)}><Filter size={13} /> Filters {activeFilterCount > 0 && <b>{activeFilterCount}</b>}</button><button className="onboard-button" type="button" onClick={() => void navigate('/admin/housings/new')}><Plus size={16} /> Onboard Property</button></div></div><PortfolioTable
   rows={filteredRows}
