@@ -18,6 +18,7 @@ export const inventoryProperties = [
   { id: 'villa-azure', name: 'Villa Azure', rooms: [{ id: 'room-master-suite', name: 'Master Suite' }, { id: 'room-grand-salon', name: 'Grand Salon' }, { id: 'room-kitchen', name: 'Kitchen' }] },
   { id: 'villa-noor', name: 'Villa Noor', rooms: [{ id: 'room-noor-entry', name: 'Main Entry' }, { id: 'room-noor-bedroom', name: 'Primary Bedroom' }] },
   { id: 'villa-oceanic', name: 'Villa Oceanic', rooms: [{ id: 'room-oceanic-salon', name: 'Living Room' }, { id: 'room-oceanic-utility', name: 'Utility Room' }] },
+  { id: 'villa-anfa', name: "Villa d'Anfa", rooms: [{ id: 'room-anfa-entry', name: 'Entrée Principale' }, { id: 'room-anfa-kitchen', name: 'Cuisine' }] },
 ] as const;
 
 type ModelSeed = Omit<InventoryCatalogModel, 'id' | 'catalogItemId' | 'imageAssetId' | 'imagePosition'>;
@@ -35,15 +36,55 @@ const modelSeeds: readonly ModelSeed[] = [
   { displayName: 'Air Quality Monitor', manufacturer: 'Casahost Air', modelCode: 'CH-AQ200', category: 'COMFORT', connectivity: ['WIFI'], powerType: 'USB-C mains', suitableRoomTypes: ['Living Room', 'Bedroom'], capabilities: ['CO₂', 'VOC', 'Humidity'], commandCodes: ['READ_STATE', 'READ_EVENTS'], controlMode: 'READ_ONLY', securitySensitivity: 'STANDARD', firmwareCompatibility: 'Gateway 2.2+ · firmware 3.4.x', lowStockThreshold: 2 },
   { displayName: 'Smart Curtain Module', manufacturer: 'Casahost Motion', modelCode: 'CH-CU100', category: 'COMFORT', connectivity: ['WIFI', 'MATTER'], powerType: 'Hardwired 230V', suitableRoomTypes: ['Bedroom', 'Living Room'], capabilities: ['Position', 'Open/close', 'Stop'], commandCodes: ['READ_STATE', 'OPEN', 'CLOSE', 'STOP', 'SET_POSITION'], controlMode: 'CONTROLLABLE', securitySensitivity: 'STANDARD', firmwareCompatibility: 'Gateway 2.2+ · firmware 4.0.x', lowStockThreshold: 2 },
   { displayName: 'Gateway Hub', manufacturer: 'Casahost Core', modelCode: 'CH-GW100', category: 'GATEWAY', connectivity: ['ETHERNET', 'WIFI', 'ZIGBEE', 'MATTER'], powerType: '12V DC + backup', suitableRoomTypes: ['Utility Room'], capabilities: ['Gateway health', 'Network status', 'Firmware'], commandCodes: ['VIEW_STATUS', 'UPDATE_FIRMWARE', 'RESTART_GATEWAY'], controlMode: 'CONTROLLABLE', securitySensitivity: 'CRITICAL', firmwareCompatibility: 'Casahost Core 2.6.x', lowStockThreshold: 2 },
+  { displayName: 'ESP32-S3 Smart Door Controller', manufacturer: 'CASAHOST ESP32-S3', modelCode: 'CSHOST-DOOR-01', category: 'SECURITY', connectivity: ['WIFI'], powerType: '5V USB-C / 12V Servo', suitableRoomTypes: ['Entrée Principale'], capabilities: ['Serrure Servo (CLOSED/OPEN)', 'Clavier 4×4', 'Scanner QR GM65', 'Capteur PIR', 'Alarme LOCKOUT_ALARM (3 essais)'], commandCodes: ['READ_STATE', 'READ_EVENTS', 'LOCK', 'UNLOCK'], controlMode: 'CONTROLLABLE', securitySensitivity: 'CRITICAL', firmwareCompatibility: 'ESP32-S3 · firmware 1.4.x', lowStockThreshold: 1 },
+  { displayName: 'ESP32-S3 Kitchen Safety Hub', manufacturer: 'CASAHOST ESP32-S3', modelCode: 'CSHOST-KITCHEN-02', category: 'SAFETY', connectivity: ['WIFI'], powerType: '5V USB-C mains', suitableRoomTypes: ['Cuisine'], capabilities: ['DHT22 (23.5°C / 52%, alerte ≥29°C)', 'Gaz MQ-2 (ADC 3850/4095 NORMAL, danger ≤1500, retour ≥3000)', "Fuite d'eau MH-RD (OK / WATER_ALERT)", 'Présence PIR', 'Priorités GAS_DANGER / WATER_ALERT / HIGH_TEMP / NORMAL'], commandCodes: ['READ_STATE', 'READ_EVENTS'], controlMode: 'READ_ONLY', securitySensitivity: 'CRITICAL', firmwareCompatibility: 'ESP32-S3 · firmware 1.4.x', lowStockThreshold: 1 },
 ];
 
-const modelImagePositions = [5, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 0] as const;
+const modelImagePositions = [5, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 0, 5, 9] as const;
 export const inventoryCatalogModels: readonly InventoryCatalogModel[] = modelSeeds.map((seed, index) => ({ ...seed, id: `model-${index + 1}`, catalogItemId: `catalog-${index + 1}`, imageAssetId: `device.inventory.${seed.modelCode.toLowerCase()}`, imagePosition: modelImagePositions[index] ?? index }));
 
 function seedUnits(): InventoryPhysicalUnit[] {
-  return inventoryCatalogModels.flatMap((model, modelIndex) => {
+  return inventoryCatalogModels.flatMap((model, modelIndex): InventoryPhysicalUnit[] => {
+    if (model.modelCode === 'CSHOST-DOOR-01') {
+      return [
+        {
+          id: 'unit-esp32-door-01',
+          modelId: model.id,
+          serialNumber: 'CSHOST-DOOR-01',
+          condition: 'NEW',
+          status: 'ALLOCATED',
+          warehouseLocation: 'VILLA-ANFA-ENTRY',
+          firmwareVersion: 'ESP32-S3 v1.4.0',
+          pairingIntent: 'REQUESTED',
+          propertyId: 'villa-anfa',
+          roomId: 'room-anfa-entry',
+          deviceInstanceId: 'device-esp32-door-01',
+          updatedAt: timestamp,
+        },
+      ];
+    }
+
+    if (model.modelCode === 'CSHOST-KITCHEN-02') {
+      return [
+        {
+          id: 'unit-esp32-kitchen-02',
+          modelId: model.id,
+          serialNumber: 'CSHOST-KITCHEN-02',
+          condition: 'NEW',
+          status: 'ALLOCATED',
+          warehouseLocation: 'VILLA-ANFA-KITCHEN',
+          firmwareVersion: 'ESP32-S3 v1.4.0',
+          pairingIntent: 'REQUESTED',
+          propertyId: 'villa-anfa',
+          roomId: 'room-anfa-kitchen',
+          deviceInstanceId: 'device-esp32-kitchen-02',
+          updatedAt: timestamp,
+        },
+      ];
+    }
+
     const unitCount = modelIndex % 3 === 0 ? 4 : 3;
-    return Array.from({ length: unitCount }, (_, unitIndex) => {
+    return Array.from({ length: unitCount }, (_, unitIndex): InventoryPhysicalUnit => {
       const id = `unit-${modelIndex + 1}-${unitIndex + 1}`;
       let status: InventoryOperationalStatus = unitIndex === 0 ? 'AVAILABLE' : unitIndex === 1 ? 'ALLOCATED' : 'RESERVED';
       if ([7, 8, 9, 10].includes(modelIndex) && unitIndex === 0) status = 'ATTENTION';
