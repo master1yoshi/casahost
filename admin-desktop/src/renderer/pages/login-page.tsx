@@ -122,7 +122,7 @@ export function LoginPage() {
 
           <header className="login-heading">
             <h1>Admin Login</h1>
-            <p>Secure access to your Casahost command center</p>
+            <p>Secure access to your CASAHOST command center</p>
           </header>
 
           <form
@@ -249,8 +249,8 @@ export function LoginPage() {
         </div>
 
         <footer className="login-footer">
-          <span>© 2025 Casahost. All rights reserved.</span>
-          <span>Casahost Admin v2.4.0</span>
+          <span>© 2026 CASAHOST. All rights reserved.</span>
+          <span>CASAHOST Admin v2.4.0</span>
         </footer>
       </section>
     </div>
