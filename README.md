@@ -691,3 +691,18 @@ docker compose up --build -d
 <div align="center">
   <sub>Engineered for smart hospitality &bull; <strong>CASAHOST Platform</strong></sub>
 </div>
+---
+
+## Real IRL ESP32-S3 Maquette & Local Pi Bridge
+
+In addition to the cloud MQTT v1 simulators, CASAHOST supports direct local control of the electronics team's physical ESP32-S3 maquette over local Wi-Fi (`YKH 4311`) via the Raspberry Pi Mosquitto broker (`192.168.137.209:1883`):
+
+| Hardware Node | Location | Sensors & Actuators | MQTT Topics |
+| :--- | :--- | :--- | :--- |
+| `CSHOST-DOOR-01` | Main Entrance | Servo lock (GPIO 2), 4x4 Keypad, GM65 QR, PIR (GPIO 1), OLED | Sub: `cshost/door/command` (`OPEN`, `REMOTE_OPEN`) · Pub: `cshost/door/status` |
+| `CSHOST-KITCHEN-02` | Kitchen | DHT22 (alert >= 29°C), MQ-2 Gas (danger <= 1500), MH-RD Water, PIR, 4 Priority LEDs | Pub: `cshost/kitchen/status`, `gas`, `water`, `temperature`, `humidity`, `presence`, `alert` |
+
+### Quick Start (Mock Mode & Live IRL Bridge)
+1. **Admin Desktop (Mock Mode)**: In `admin-desktop/`, copy `.env.example` to `.env` (`VITE_USE_MOCK_API=true`), run `npm install` then `npm start`, and sign in with `admin@casahost.local` / `password`.
+2. **Live IRL Maquette Bridge**: Run `pip install paho-mqtt` once, then `python simulation/pi-bridge/bridge.py` (exposes `http://192.168.137.209:8090/api/maquette/state`). In Admin Desktop -> **Villas**, switch the ESP32-S3 panel to **Live IRL Maquette**.
+3. **Patched ESP32-S3 Firmware**: See `simulation/esp32-s3/door/main.py`, `simulation/esp32-s3/kitchen/main.py`, and `simulation/esp32-s3/README.md`.

@@ -1,4 +1,4 @@
-import {
+﻿import {
   Activity,
   Archive,
   BatteryCharging,
@@ -184,7 +184,6 @@ function Esp32MaquetteLivePanel({
 
   useEffect(() => {
     if (mode !== 'LIVE') {
-      setBridgeConnected(false);
       return undefined;
     }
 
@@ -369,7 +368,7 @@ function Esp32MaquetteLivePanel({
           >
             <button
               type="button"
-              onClick={() => setMode('MOCK')}
+              onClick={() => { setMode('MOCK'); setBridgeConnected(false); }}
               style={{
                 border: 'none',
                 borderRadius: 6,
